@@ -1,4 +1,7 @@
+// Load environment variables FIRST before any other imports
 import dotenv from "dotenv";
+dotenv.config();
+
 import express, { Express } from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -17,6 +20,7 @@ import chatbotRoutes from "./routes/chatbotRoutes";
 import knowledgeRoutes from "./routes/knowledgeRoutes";
 import widgetRoutes from "./routes/widgetRoutes";
 import analyticsRoutes from "./routes/analyticsRoutes";
+import uploadRoutes from "./routes/uploadRoutes";
 
 // WebSocket handlers
 import { setupChatHandlers } from "./websockets/chatHandler";
@@ -24,8 +28,10 @@ import { setupChatHandlers } from "./websockets/chatHandler";
 // Background workers - imported at module level (errors handled internally)
 import "./jobs/crawlWorker";
 
-// Load environment variables
-dotenv.config();
+// Initialize default chatbot
+import { initDefaultChatbot } from "./utils/initDefaultChatbot";
+import fs from "fs";
+import path from "path";
 
 const app: Express = express();
 const PORT = process.env.PORT || 3000;
@@ -90,6 +96,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/chatbots", chatbotRoutes);
 app.use("/api/chatbots/:chatbotId/knowledge", knowledgeRoutes);
 app.use("/api/chatbots/:chatbotId/analytics", analyticsRoutes);
+app.use("/api/upload", uploadRoutes);
+app.use("/uploads", express.static("uploads")); // Serve uploaded files
 app.use("/widget", widgetRoutes);
 
 // 404 handler
@@ -111,8 +119,18 @@ setupChatHandlers(io);
 // Start server
 const startServer = async (): Promise<void> => {
   try {
+    // Create uploads directory if it doesn't exist
+    const uploadsDir = path.join(process.cwd(), "uploads");
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      logger.info("✅ Created uploads directory");
+    }
+
     // Connect to MongoDB
     await connectDatabase();
+
+    // Initialize default demo chatbot
+    await initDefaultChatbot();
 
     // Start HTTP server
     httpServer.listen(PORT, () => {

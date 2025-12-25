@@ -5,6 +5,7 @@ import {
   getChatbot,
   updateChatbot,
   deleteChatbot,
+  getDefaultChatbot,
 } from "../controllers/chatbotController";
 import { authenticate } from "../middleware/auth";
 import { validate } from "../utils/validation";
@@ -15,7 +16,10 @@ import {
 
 const router = express.Router();
 
-// All routes require authentication
+// Public route for default demo chatbot
+router.get("/default", getDefaultChatbot);
+
+// All other routes require authentication
 router.use(authenticate);
 
 router.post("/", validate(createChatbotSchema), createChatbot);

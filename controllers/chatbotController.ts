@@ -191,3 +191,36 @@ export const deleteChatbot = async (
   }
 };
 
+/**
+ * Get default demo chatbot (public endpoint)
+ */
+export const getDefaultChatbot = async (
+  _req: any,
+  res: Response
+): Promise<void> => {
+  try {
+    const chatbot = await Chatbot.findOne({
+      name: "Demo Chatbot",
+      isActive: true,
+    });
+
+    if (!chatbot) {
+      res.status(404).json({
+        success: false,
+        error: {
+          message: "Default chatbot not found",
+        },
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: { chatbot },
+    });
+  } catch (error) {
+    logger.error(`Get default chatbot error: ${error}`);
+    throw error;
+  }
+};
+

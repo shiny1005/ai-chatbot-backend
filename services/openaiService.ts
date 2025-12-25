@@ -1,13 +1,36 @@
 import OpenAI from "openai";
 import { logger } from "../utils/logger";
 
-const apiKey = process.env.OPENAI_API_KEY;
+// Lazy initialization to ensure dotenv has loaded
+let openai: OpenAI | null = null;
+let initialized = false;
 
-if (!apiKey) {
-  logger.warn("OPENAI_API_KEY not configured. OpenAI features will be disabled.");
-}
+const initializeOpenAI = () => {
+  if (initialized) {
+    return openai;
+  }
 
-const openai = apiKey ? new OpenAI({ apiKey }) : null;
+  const apiKey = process.env.OPENAI_API_KEY;
+
+  if (!apiKey) {
+    logger.warn("OPENAI_API_KEY not configured. OpenAI features will be disabled.");
+    openai = null;
+  } else {
+    openai = new OpenAI({ apiKey });
+    logger.info("OpenAI client initialized successfully");
+  }
+
+  initialized = true;
+  return openai;
+};
+
+// Initialize on first access
+const getOpenAI = () => {
+  if (!initialized) {
+    initializeOpenAI();
+  }
+  return openai;
+};
 
 /**
  * Generate embeddings for text chunks
@@ -15,20 +38,25 @@ const openai = apiKey ? new OpenAI({ apiKey }) : null;
 export const generateEmbeddings = async (
   texts: string[]
 ): Promise<number[][]> => {
-  if (!openai) {
+  const client = getOpenAI();
+  if (!client) {
     throw new Error("OpenAI API key not configured");
   }
 
   try {
-    const response = await openai.embeddings.create({
+    const response = await client.embeddings.create({
       model: "text-embedding-3-small",
       input: texts,
     });
 
     return response.data.map((item) => item.embedding);
-  } catch (error) {
-    logger.error(`OpenAI embedding error: ${error}`);
-    throw error;
+  } catch (error: any) {
+    logger.error(`OpenAI embedding error: ${error.message || error}`);
+    // Re-throw with more context
+    const enhancedError = new Error(error.message || "OpenAI API error");
+    (enhancedError as any).status = error.status;
+    (enhancedError as any).code = error.code;
+    throw enhancedError;
   }
 };
 
@@ -47,7 +75,8 @@ export const generateChatResponse = async (
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   context?: string
 ): Promise<string> => {
-  if (!openai) {
+  const client = getOpenAI();
+  if (!client) {
     throw new Error("OpenAI API key not configured");
   }
 
@@ -56,7 +85,7 @@ export const generateChatResponse = async (
       ? `You are a helpful AI assistant. Use the following context to answer questions accurately. If the context doesn't contain the answer, say so politely.\n\nContext:\n${context}`
       : "You are a helpful AI assistant.";
 
-    const response = await openai.chat.completions.create({
+    const response = await client.chat.completions.create({
       model: "gpt-4-turbo-preview",
       messages: [
         { role: "system", content: systemMessage },
@@ -67,9 +96,13 @@ export const generateChatResponse = async (
     });
 
     return response.choices[0]?.message?.content || "I apologize, but I couldn't generate a response.";
-  } catch (error) {
-    logger.error(`OpenAI chat error: ${error}`);
-    throw error;
+  } catch (error: any) {
+    logger.error(`OpenAI chat error: ${error.message || error}`);
+    // Re-throw with more context
+    const enhancedError = new Error(error.message || "OpenAI API error");
+    (enhancedError as any).status = error.status;
+    (enhancedError as any).code = error.code;
+    throw enhancedError;
   }
 };
 
@@ -80,7 +113,8 @@ export const streamChatResponse = async function* (
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   context?: string
 ): AsyncGenerator<string, void, unknown> {
-  if (!openai) {
+  const client = getOpenAI();
+  if (!client) {
     throw new Error("OpenAI API key not configured");
   }
 
@@ -89,7 +123,7 @@ export const streamChatResponse = async function* (
       ? `You are a helpful AI assistant. Use the following context to answer questions accurately. If the context doesn't contain the answer, say so politely.\n\nContext:\n${context}`
       : "You are a helpful AI assistant.";
 
-    const stream = await openai.chat.completions.create({
+    const stream = await client.chat.completions.create({
       model: "gpt-4-turbo-preview",
       messages: [
         { role: "system", content: systemMessage },
@@ -106,9 +140,16 @@ export const streamChatResponse = async function* (
         yield content;
       }
     }
-  } catch (error) {
-    logger.error(`OpenAI stream error: ${error}`);
-    throw error;
+  } catch (error: any) {
+    logger.error(`OpenAI stream error: ${error.message || error}`);
+    logger.error(`Error details: status=${error.status}, code=${error.code}, type=${error.type}`);
+    
+    // Re-throw with more context
+    const enhancedError = new Error(error.message || "OpenAI API error");
+    (enhancedError as any).status = error.status;
+    (enhancedError as any).code = error.code;
+    (enhancedError as any).type = error.type;
+    throw enhancedError;
   }
 };
 

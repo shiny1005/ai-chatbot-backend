@@ -4,11 +4,9 @@ import { Conversation } from "../models/Conversation";
 import { generateEmbedding, streamChatResponse } from "../services/openaiService";
 import { searchRelevantContent } from "../services/knowledgeService";
 import { logger } from "../utils/logger";
+import { generateFallbackResponse } from "../utils/fallbackResponse";
 
-interface ChatSocket extends SocketIOServer {
-  chatbotId?: string;
-  visitorId?: string;
-}
+// Removed unused interface
 
 /**
  * Setup WebSocket handlers for chat
@@ -19,18 +17,38 @@ export const setupChatHandlers = (io: SocketIOServer): void => {
 
     if (!chatbotId || !visitorId) {
       logger.warn("WebSocket connection rejected: missing chatbotId or visitorId");
+      socket.emit("error", { message: "Missing chatbotId or visitorId" });
       socket.disconnect();
       return;
     }
 
     // Verify chatbot exists and is active
-    const chatbot = await Chatbot.findOne({
-      $or: [{ _id: chatbotId }, { embedCode: chatbotId }],
-      isActive: true,
-    });
+    // Only search by embedCode if chatbotId is not a valid ObjectId
+    let chatbot;
+    try {
+      // Try to find by embedCode first (most common case)
+      chatbot = await Chatbot.findOne({
+        embedCode: chatbotId,
+        isActive: true,
+      });
+
+      // If not found and chatbotId looks like an ObjectId, try by _id
+      if (!chatbot && /^[0-9a-fA-F]{24}$/.test(chatbotId)) {
+        chatbot = await Chatbot.findOne({
+          _id: chatbotId,
+          isActive: true,
+        });
+      }
+    } catch (error) {
+      logger.error(`Error finding chatbot: ${error}`);
+      socket.emit("error", { message: "Error finding chatbot" });
+      socket.disconnect();
+      return;
+    }
 
     if (!chatbot) {
       logger.warn(`WebSocket connection rejected: chatbot not found - ${chatbotId}`);
+      socket.emit("error", { message: `Chatbot not found: ${chatbotId}` });
       socket.disconnect();
       return;
     }
@@ -86,20 +104,24 @@ export const setupChatHandlers = (io: SocketIOServer): void => {
 
         await conversation!.save();
 
-        // Generate embedding for the query
-        const queryEmbedding = await generateEmbedding(content.trim());
-
-        // Search for relevant content
-        const relevantContent = await searchRelevantContent(
-          socket.chatbotId!,
-          queryEmbedding,
-          3
-        );
-
-        // Build context from relevant content
-        const context = relevantContent
-          .map((item) => item.content)
-          .join("\n\n");
+        // Try to generate embedding and search for relevant content
+        let relevantContent: any[] = [];
+        let context = "";
+        
+        try {
+          const queryEmbedding = await generateEmbedding(content.trim());
+          relevantContent = await searchRelevantContent(
+            socket.chatbotId!,
+            queryEmbedding,
+            3
+          );
+          context = relevantContent
+            .map((item) => item.content)
+            .join("\n\n");
+        } catch (embeddingError: any) {
+          logger.warn(`Embedding/search error (continuing without RAG): ${embeddingError.message}`);
+          // Continue without RAG context if embedding fails
+        }
 
         // Get conversation history for context
         const conversationHistory = conversation!.messages
@@ -143,10 +165,40 @@ export const setupChatHandlers = (io: SocketIOServer): void => {
           });
 
           await conversation!.save();
-        } catch (error) {
-          logger.error(`Error generating response: ${error}`);
-          const errorMessage = "I apologize, but I'm having trouble processing your request. Please try again.";
+        } catch (error: any) {
+          logger.error(`Error generating response: ${error.message || error}`);
+          logger.error(`Error details: status=${error.status}, code=${error.code}, type=${error.type}`);
+          
+          // Check if it's a region/access error
+          const isAccessError = error.message?.includes("403") || 
+                               error.message?.includes("Country") || 
+                               error.message?.includes("region") ||
+                               error.message?.includes("territory") ||
+                               error.status === 403 ||
+                               error.code === "insufficient_quota" ||
+                               error.message?.includes("quota") ||
+                               error.type === "insufficient_quota";
+          
+          let errorMessage: string;
+          if (isAccessError) {
+            // Use fallback response generator for region-restricted access
+            errorMessage = generateFallbackResponse(content.trim(), conversationHistory);
+            
+            // Stream the fallback response to simulate real-time chat
+            const words = errorMessage.split(" ");
+            for (let i = 0; i < words.length; i++) {
+              const chunk = (i === 0 ? "" : " ") + words[i];
+              await new Promise(resolve => setTimeout(resolve, 50)); // Small delay for streaming effect
+              socket.emit("message", {
+                type: "chunk",
+                content: chunk,
+              });
+            }
+          } else {
+            errorMessage = "I apologize, but I'm having trouble processing your request right now. Please try again in a moment.";
+          }
 
+          // Send completion signal
           socket.emit("message", {
             type: "complete",
             content: errorMessage,
